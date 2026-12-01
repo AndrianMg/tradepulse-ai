@@ -107,7 +107,7 @@ export class DatabaseService {
       business_name: process.env.FALLBACK_CONTRACTOR_NAME || 'Romford Emergency Plumbing & Heating',
       trade_type: 'Plumbing & Gas Heating',
       phone_number: '+441708123456',
-      notification_phone: process.env.FALLBACK_CONTRACTOR_PHONE || '+447911123456',
+      notification_phone: process.env.FALLBACK_CONTRACTOR_PHONE || '+447700900500',
       twilio_phone_number: process.env.TWILIO_PHONE_NUMBER || '+441708999888',
       vapi_assistant_id: assistantId || 'asst_vapi_romford_001',
       service_postcodes: ['RM1', 'RM2', 'RM3', 'RM4', 'RM5', 'RM6', 'RM7'],

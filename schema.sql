@@ -195,7 +195,7 @@ INSERT INTO public.contractors (
     'Romford Emergency Plumbing & Heating',
     'Plumbing & Gas Heating',
     '+441708123456', -- Local 01708 Romford virtual number
-    '+447911123456', -- Contractor's direct mobile for instant SMS
+    '+447700900500', -- Contractor's direct mobile for instant SMS
     '+441708999888', -- Twilio number
     'asst_vapi_romford_001',
     ARRAY['RM1', 'RM2', 'RM3', 'RM4', 'RM5', 'RM6', 'RM7']

@@ -128,11 +128,11 @@ async function runTestSuite() {
   test('Keeps an alphanumeric sender ID as it is', () => {
     assert.equal(resolveSenderId('TradePulse'), 'TradePulse');
     assert.equal(resolveSenderId(' TradePulse '), 'TradePulse');
-    assert.equal(resolveSenderId('07911123456'), '+447911123456');
+    assert.equal(resolveSenderId('07700900500'), '+447700900500');
   });
   test('Normalizes UK phone numbers to E.164 (+44)', () => {
-    assert.equal(formatE164UK('07911123456'), '+447911123456');
-    assert.equal(formatE164UK('+447911123456'), '+447911123456');
+    assert.equal(formatE164UK('07700900500'), '+447700900500');
+    assert.equal(formatE164UK('+447700900500'), '+447700900500');
     assert.equal(formatE164UK('01708123456'), '+441708123456');
   });
 
