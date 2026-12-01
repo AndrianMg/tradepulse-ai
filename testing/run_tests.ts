@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import app from '../src/server';
 import { validateRomfordPostcode } from '../src/utils/postcode';
-import { buildAlertMessageBody, formatE164UK } from '../src/services/sms';
+import { buildAlertMessageBody, formatE164UK, resolveSenderId } from '../src/services/sms';
 import mockPayloads from './mock_payloads.json';
 
 async function runTestSuite() {
@@ -124,6 +124,11 @@ async function runTestSuite() {
     });
     assert.ok(body.includes('Issue: Leaking pipe in Harold Wood. Location:'));
     assert.ok(!body.includes('..'));
+  });
+  test('Keeps an alphanumeric sender ID as it is', () => {
+    assert.equal(resolveSenderId('TradePulse'), 'TradePulse');
+    assert.equal(resolveSenderId(' TradePulse '), 'TradePulse');
+    assert.equal(resolveSenderId('07911123456'), '+447911123456');
   });
   test('Normalizes UK phone numbers to E.164 (+44)', () => {
     assert.equal(formatE164UK('07911123456'), '+447911123456');

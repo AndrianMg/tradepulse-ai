@@ -33,7 +33,15 @@ export function formatE164UK(phone: string): string {
 
   return cleaned;
 }
-
+/**
+ * Returns the SMS sender: an alphanumeric sender ID (e.g. "TradePulse") is kept as it is,
+ * anything else is treated as a phone number and normalised to E.164.
+ */
+export function resolveSenderId(sender: string): string {
+  const trimmed = (sender || '').trim();
+  if (/[A-Za-z]/.test(trimmed)) return trimmed;
+  return formatE164UK(trimmed);
+}
 /**
  * Formats the TradePulse alert message according to the strict specification:
  * "🚨 TradePulse Alert: [EMERGENCY/STANDARD] from [Name] ([Phone]). Issue: [Summary]. Location: [Postcode]. Tap to call back: [tel link]"
@@ -95,7 +103,7 @@ export class SmsService {
     });
 
     const toPhone = formatE164UK(params.contractorPhone);
-    const fromPhone = formatE164UK(params.twilioPhone || this.defaultTwilioPhone);
+    const fromPhone = resolveSenderId(params.twilioPhone || this.defaultTwilioPhone);
 
     // If client is in mock / dry-run mode (local testing without live Twilio account)
     if (!this.client || this.accountSid.includes('XXXXX')) {
