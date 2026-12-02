@@ -5,6 +5,7 @@ import {
   VapiEndOfCallPayloadSchema,
   RetellCallEndedPayloadSchema,
   NormalizedTriageResult,
+  getStructuredOutputResult,
 } from './types/vapi';
 import { validateRomfordPostcode } from './utils/postcode';
 import { smsService } from './services/sms';
@@ -54,8 +55,13 @@ function extractTriageData(body: any): NormalizedTriageResult | null {
   // 1. Try Vapi End-of-Call Payload
   const vapiParse = VapiEndOfCallPayloadSchema.safeParse(body);
   if (vapiParse.success) {
-    const { call, analysis, transcript } = vapiParse.data.message;
-    const structured = analysis?.structuredData || {};
+    const { call, analysis, transcript, artifact } = vapiParse.data.message;
+    // Newer Vapi accounts send "Structured Outputs" (artifact.structuredOutputs);
+    // older ones send "Structured Data" (analysis.structuredData). Use both, newer first.
+    const structured = {
+      ...(analysis?.structuredData || {}),
+      ...getStructuredOutputResult(artifact?.structuredOutputs, 'lead_details'),
+    };
 
     const callerPhone =
       structured.caller_phone ||

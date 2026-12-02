@@ -43,8 +43,31 @@ export const VapiEndOfCallPayloadSchema = z.object({
       .optional(),
     transcript: z.string().optional().default(''),
     endedReason: z.string().optional(),
+    artifact: z
+      .object({
+        structuredOutputs: z.record(z.string(), z.any()).optional(),
+      })
+      .optional(),
   }),
 });
+
+/**
+ * Vapi "Structured Outputs" arrive in the end-of-call report under
+ * message.artifact.structuredOutputs as { "<output id>": { name, result } }.
+ * Returns the result of the output with the given name, or {} if it is missing.
+ */
+export function getStructuredOutputResult(
+  outputs: Record<string, any> | undefined,
+  name: string,
+): Record<string, any> {
+  for (const entry of Object.values(outputs || {})) {
+    const result = entry?.result;
+    if (entry?.name === name && result && typeof result === 'object' && !Array.isArray(result)) {
+      return result;
+    }
+  }
+  return {};
+}
 
 export type VapiEndOfCallPayload = z.infer<typeof VapiEndOfCallPayloadSchema>;
 
