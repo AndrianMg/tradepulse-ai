@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import app from '../src/server';
 import { validateRomfordPostcode } from '../src/utils/postcode';
 import { buildAlertMessageBody, formatE164UK, resolveSenderId } from '../src/services/sms';
+import { getStructuredOutputResult } from '../src/types/vapi';
 import mockPayloads from './mock_payloads.json';
 
 async function runTestSuite() {
@@ -213,6 +214,53 @@ async function runTestSuite() {
     assert.equal(body.inCoverage, true);
     assert.equal(body.smsDispatched, true);
   });
+  test('Finds a Vapi structured output by name', () => {
+    const outputs = {
+      'so-a1': { name: 'call_summary', result: 'Something else' },
+      'so-b2': { name: 'lead_details', result: { caller_name: 'Priya Shah' } },
+    };
+    assert.deepEqual(getStructuredOutputResult(outputs, 'lead_details'), { caller_name: 'Priya Shah' });
+    assert.deepEqual(getStructuredOutputResult(outputs, 'missing'), {});
+    assert.deepEqual(getStructuredOutputResult(undefined, 'lead_details'), {});
+  });
+
+  await asyncTest('Reads caller details from Vapi Structured Outputs', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/vapi/webhook',
+      payload: {
+        message: {
+          type: 'end-of-call-report',
+          call: { id: 'call_vapi_structured_006', assistantId: 'asst_vapi_romford_001' },
+          analysis: {},
+          transcript: 'AI: Is this an emergency? User: No, just an annual boiler service please.',
+          artifact: {
+            structuredOutputs: {
+              'so-001': {
+                name: 'lead_details',
+                result: {
+                  caller_name: 'Priya Shah',
+                  caller_phone: '07700900222',
+                  emergency: false,
+                  issue_description: 'Annual boiler service',
+                  postcode: 'RM2 5AB',
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const body = JSON.parse(response.payload);
+    assert.equal(body.status, 'success');
+    // The explicit flag wins, even though the transcript contains the word "emergency"
+    assert.equal(body.emergency, false);
+    assert.equal(body.postcode, 'RM2 5AB');
+    assert.equal(body.inCoverage, true);
+  });
+
   await asyncTest('Ignores Vapi messages that are not end-of-call reports', async () => {
     const response = await app.inject({
       method: 'POST',
