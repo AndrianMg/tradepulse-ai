@@ -45,6 +45,7 @@ export function resolveSenderId(sender: string): string {
 /**
  * Formats the TradePulse alert message according to the strict specification:
  * "🚨 TradePulse Alert: [EMERGENCY/STANDARD] from [Name] ([Phone]). Issue: [Summary]. Location: [Postcode]. Tap to call back: [tel link]"
+ * Without a number it says "(no number)" and ends "No number captured - check the call log".
  */
 export function buildAlertMessageBody(params: {
   isEmergency: boolean;
@@ -59,12 +60,25 @@ export function buildAlertMessageBody(params: {
   const e164Phone = formatE164UK(rawPhone);
     // Strip trailing punctuation: the template adds its own full stop after the summary
   const summary = (params.issueSummary.trim() || 'Urgent callback requested').replace(/[.!?\s]+$/, '');
-  const location = params.postcode.trim() || 'RM Area Unconfirmed';
+  const location = params.postcode.trim() || 'Postcode not captured';
 
-  // Format clickable tel link
-  const telLink = `tel:${e164Phone || rawPhone}`;
+  // Clickable tel link, or a clear note when no number was captured (e.g. a web test call)
+  const displayPhone = e164Phone || rawPhone;
+  const callBack = displayPhone
+    ? `Tap to call back: tel:${displayPhone}`
+    : 'No number captured - check the call log';
 
-  return `🚨 TradePulse Alert: [${alertLevel}] from ${name} (${e164Phone || rawPhone}). Issue: ${summary}. Location: ${location}. Tap to call back: ${telLink}`;
+  return `🚨 TradePulse Alert: [${alertLevel}] from ${name} (${displayPhone || 'no number'}). Issue: ${summary}. Location: ${location}. ${callBack}`;
+}
+
+/**
+ * The "Location" part of the alert: the postcode, tagged NON-COVERAGE when it is outside
+ * RM1-RM7, or "Postcode not captured" when the caller never gave one.
+ */
+export function buildLocationLabel(validatedPostcode: string | null | undefined, isInCoverage: boolean): string {
+  const postcode = (validatedPostcode || '').trim();
+  if (!postcode || postcode === 'UNSPECIFIED') return 'Postcode not captured';
+  return isInCoverage ? postcode : `${postcode} (NON-COVERAGE)`;
 }
 
 export class SmsService {

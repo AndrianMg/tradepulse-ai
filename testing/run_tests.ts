@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import app from '../src/server';
 import { validateRomfordPostcode } from '../src/utils/postcode';
-import { buildAlertMessageBody, formatE164UK, resolveSenderId } from '../src/services/sms';
+import { buildAlertMessageBody, buildLocationLabel, formatE164UK, resolveSenderId } from '../src/services/sms';
 import { getStructuredOutputResult } from '../src/types/vapi';
 import mockPayloads from './mock_payloads.json';
 
@@ -135,6 +135,24 @@ async function runTestSuite() {
     assert.equal(formatE164UK('07700900500'), '+447700900500');
     assert.equal(formatE164UK('+447700900500'), '+447700900500');
     assert.equal(formatE164UK('01708123456'), '+441708123456');
+  });
+  test('Says clearly when no callback number was captured', () => {
+    const msg = buildAlertMessageBody({
+      isEmergency: true,
+      callerName: 'Caller (Name uncaptured)',
+      callerPhone: '',
+      issueSummary: 'Water is pouring from the ceiling',
+      postcode: 'Postcode not captured',
+    });
+    assert.ok(msg.includes('from Caller (Name uncaptured) (no number).'));
+    assert.ok(msg.endsWith('No number captured - check the call log'));
+    assert.ok(!msg.includes('tel:'));
+  });
+  test('Labels a missing postcode clearly instead of NON-COVERAGE', () => {
+    assert.equal(buildLocationLabel('UNSPECIFIED', false), 'Postcode not captured');
+    assert.equal(buildLocationLabel('', false), 'Postcode not captured');
+    assert.equal(buildLocationLabel('SW1A 1AA', false), 'SW1A 1AA (NON-COVERAGE)');
+    assert.equal(buildLocationLabel('RM3 7XY', true), 'RM3 7XY');
   });
 
   // --- INTEGRATION TESTS: FASTIFY WEBHOOK ENDPOINT ---
@@ -278,6 +296,129 @@ async function runTestSuite() {
     const body = JSON.parse(response.payload);
     assert.equal(body.status, 'ignored');
     assert.equal(body.smsDispatched, undefined);
+  });
+  // Debbie's greeting names the business: "Romford Emergency Plumbing". The fallbacks must
+  // only read what the caller said, or every call becomes RM1 and an emergency.
+  const GREETING =
+    "AI: Hello, thanks for calling Romford Emergency Plumbing and Heating. I'm Debbie, the AI assistant taking calls for the team. How can I help you today?";
+
+  await asyncTest('Does not take the postcode from Debbie\'s greeting', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/vapi/webhook',
+      payload: {
+        message: {
+          type: 'end-of-call-report',
+          call: { id: 'call_vapi_greeting_007', assistantId: 'asst_vapi_romford_001' },
+          analysis: {},
+          transcript: `${GREETING}\nUser: Water's pouring through my ceiling!`,
+          artifact: {
+            structuredOutputs: {
+              'so-001': {
+                name: 'lead_details',
+                result: {
+                  caller_name: '',
+                  caller_phone: '',
+                  emergency: true,
+                  issue_description: 'Water is pouring from the ceiling',
+                  postcode: '',
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const body = JSON.parse(response.payload);
+    assert.equal(body.status, 'success');
+    assert.equal(body.emergency, true);
+    // The caller never gave a postcode: "Romford" in the greeting must not become RM1
+    assert.equal(body.postcode, 'UNSPECIFIED');
+    assert.equal(body.inCoverage, false);
+  });
+
+  await asyncTest('Emergency fallback ignores the word "Emergency" in Debbie\'s greeting', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/vapi/webhook',
+      payload: {
+        message: {
+          type: 'end-of-call-report',
+          call: {
+            id: 'call_vapi_greeting_008',
+            assistantId: 'asst_vapi_romford_001',
+            customer: { number: '+447700900444' },
+          },
+          analysis: {},
+          transcript: `${GREETING}\nUser: Hi, I'd like a quote for a new bathroom please.`,
+        },
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const body = JSON.parse(response.payload);
+    assert.equal(body.status, 'success');
+    // No emergency flag was captured and the caller described routine work
+    assert.equal(body.emergency, false);
+    assert.equal(body.postcode, 'UNSPECIFIED');
+  });
+
+  await asyncTest('Does not send an SMS for an empty call', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/vapi/webhook',
+      payload: {
+        message: {
+          type: 'end-of-call-report',
+          call: { id: 'call_vapi_empty_009', assistantId: 'asst_vapi_romford_001' },
+          analysis: {},
+          transcript: GREETING,
+          artifact: {
+            structuredOutputs: {
+              'so-001': {
+                name: 'lead_details',
+                // The extractor can still invent a placeholder when nobody spoke
+                result: { caller_name: '', caller_phone: '', emergency: false, issue_description: 'No issue provided', postcode: '' },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const body = JSON.parse(response.payload);
+    assert.equal(body.status, 'ignored');
+    assert.equal(body.smsDispatched, undefined);
+  });
+
+  await asyncTest('Still alerts when a silent caller left a caller ID', async () => {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/api/vapi/webhook',
+      payload: {
+        message: {
+          type: 'end-of-call-report',
+          call: {
+            id: 'call_vapi_silent_caller_010',
+            assistantId: 'asst_vapi_romford_001',
+            customer: { number: '+447700900555' },
+          },
+          analysis: {},
+          transcript: GREETING,
+        },
+      },
+    });
+
+    assert.equal(response.statusCode, 200);
+    const body = JSON.parse(response.payload);
+    // A missed caller with a number is still a lead worth calling back
+    assert.equal(body.status, 'success');
+    assert.equal(body.smsDispatched, true);
+    assert.equal(body.emergency, false);
+    assert.equal(body.postcode, 'UNSPECIFIED');
   });
   console.log('\n======================================================================');
   console.log(`🏁 Test Results: ${passed} passed, ${failed} failed`);

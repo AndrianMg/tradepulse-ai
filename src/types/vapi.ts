@@ -111,5 +111,7 @@ export interface NormalizedTriageResult {
   durationSeconds: number;
   recordingUrl: string | null;
   transcript: string;
+  /** True when the caller said nothing and left no number or name: no SMS is sent */
+  isEmptyCall: boolean;
   rawPayload: Record<string, unknown>;
 }

@@ -8,7 +8,8 @@ import {
   getStructuredOutputResult,
 } from './types/vapi';
 import { validateRomfordPostcode } from './utils/postcode';
-import { smsService } from './services/sms';
+import { getCallerWords } from './utils/transcript';
+import { smsService, buildLocationLabel } from './services/sms';
 import { databaseService } from './services/supabase';
 
 dotenv.config();
@@ -48,6 +49,15 @@ function resolveEmergency(flag: unknown, ...context: (string | undefined)[]): bo
   }
   return EMERGENCY_HINTS.test(context.filter(Boolean).join(' '));
 }
+
+// Guesses the postcode from the caller's own words. Free speech with no recognisable
+// postcode or Romford area name counts as "not captured", never as a made-up postcode.
+function postcodeFromCallerWords(callerWords: string | null) {
+  const result = validateRomfordPostcode(callerWords || '');
+  return result.outwardCode ? result : validateRomfordPostcode('');
+}
+
+const HUNG_UP_SUMMARY = 'Caller hung up before giving details';
 /**
  * Normalizes incoming payload from Vapi or Retell into a clean internal triage structure
  */
@@ -73,20 +83,22 @@ function extractTriageData(body: any): NormalizedTriageResult | null {
       call.customer?.name ||
       'Caller (Name uncaptured)';
 
-    const isEmergency = resolveEmergency(structured.emergency, analysis?.summary, transcript);
+    // Fallbacks read only the caller's words: Debbie's greeting says "Romford Emergency Plumbing"
+    const callerWords = getCallerWords(transcript);
+    const callerSaidNothing = callerWords === '';
 
-    const issueDescription =
-      structured.issue_description ||
-      analysis?.summary ||
-      (transcript ? `Call summary: ${transcript.slice(0, 150)}...` : 'Incomplete transcript - please review recording');
+    const isEmergency = resolveEmergency(structured.emergency, callerWords || undefined);
 
-    const rawPostcode =
-      structured.postcode ||
-      analysis?.summary ||
-      transcript ||
-      '';
+    // If the caller never spoke, any extracted issue was invented, so say what happened instead
+    const issueDescription = callerSaidNothing
+      ? HUNG_UP_SUMMARY
+      : structured.issue_description ||
+        analysis?.summary ||
+        (callerWords ? `Caller said: "${callerWords.slice(0, 150)}"` : 'Incomplete transcript - please review recording');
 
-    const postcodeResult = validateRomfordPostcode(rawPostcode);
+    const postcodeResult = structured.postcode
+      ? validateRomfordPostcode(structured.postcode)
+      : postcodeFromCallerWords(callerWords);
 
     return {
       callId: call.id,
@@ -101,6 +113,8 @@ function extractTriageData(body: any): NormalizedTriageResult | null {
       durationSeconds: call.durationSeconds || 0,
       recordingUrl: call.recordingUrl || null,
       transcript: transcript || '',
+      // Nothing to act on: the caller said nothing and there is no number or name
+      isEmptyCall: callerSaidNothing && !callerPhone && !structured.caller_name,
       rawPayload: body,
     };
   }
@@ -113,18 +127,19 @@ function extractTriageData(body: any): NormalizedTriageResult | null {
 
     const callerPhone = custom.caller_phone || call.from_number || '';
     const callerName = custom.caller_name || 'Caller (Name uncaptured)';
-     const isEmergency = resolveEmergency(
-      custom.emergency,
-      call.call_analysis?.call_summary,
-      call.transcript,
-    );
-    const issueDescription =
-      custom.issue_description ||
-      call.call_analysis?.call_summary ||
-      'Incomplete transcript - please review recording';
+    const callerWords = getCallerWords(call.transcript);
+    const callerSaidNothing = callerWords === '';
 
-    const rawPostcode = custom.postcode || call.transcript || '';
-    const postcodeResult = validateRomfordPostcode(rawPostcode);
+    const isEmergency = resolveEmergency(custom.emergency, callerWords || undefined);
+    const issueDescription = callerSaidNothing
+      ? HUNG_UP_SUMMARY
+      : custom.issue_description ||
+        call.call_analysis?.call_summary ||
+        'Incomplete transcript - please review recording';
+
+    const postcodeResult = custom.postcode
+      ? validateRomfordPostcode(custom.postcode)
+      : postcodeFromCallerWords(callerWords);
 
     return {
       callId: call.call_id,
@@ -139,6 +154,7 @@ function extractTriageData(body: any): NormalizedTriageResult | null {
       durationSeconds: Math.round((call.duration_ms || 0) / 1000),
       recordingUrl: call.recording_url || null,
       transcript: call.transcript || '',
+      isEmptyCall: callerSaidNothing && !callerPhone && !custom.caller_name,
       rawPayload: body,
     };
   }
@@ -166,6 +182,7 @@ function extractTriageData(body: any): NormalizedTriageResult | null {
       durationSeconds: body.durationSeconds || body.duration || 0,
       recordingUrl: body.recordingUrl || body.recording_url || null,
       transcript: body.transcript || '',
+      isEmptyCall: false,
       rawPayload: body,
     };
   }
@@ -239,11 +256,28 @@ app.post('/api/vapi/webhook', async (request: FastifyRequest, reply: FastifyRepl
     return reply.status(404).send({ error: 'Contractor record not found' });
   }
 
-  // STEP 3: Dispatch Instant SMS Alert via Twilio
-  // Format location label: if out of coverage, tag it clearly
-  const locationLabel = triage.isInCoverage
-    ? triage.validatedPostcode || 'RM Area'
-    : `${triage.validatedPostcode || 'Out of Area'} (NON-COVERAGE)`;
+  // STEP 3: Skip empty calls. The caller said nothing and left no number, so there is
+  // nobody to call back. Keep the call log for the record, but don't text the contractor.
+  if (triage.isEmptyCall) {
+    await databaseService.saveCallLog({
+      contractorId: contractor.id,
+      callId: triage.callId,
+      durationSeconds: triage.durationSeconds,
+      recordingUrl: triage.recordingUrl,
+      transcript: triage.transcript,
+      rawPayload: triage.rawPayload,
+      callStatus: 'empty',
+    });
+    app.log.info(`Empty call ${triage.callId}: no caller words and no number, SMS skipped`);
+    return reply.status(200).send({
+      status: 'ignored',
+      reason: 'Empty call: the caller said nothing and left no number',
+      callId: triage.callId,
+    });
+  }
+
+  // STEP 4: Dispatch Instant SMS Alert via Twilio
+  const locationLabel = buildLocationLabel(triage.validatedPostcode, triage.isInCoverage);
 
   const smsResult = await smsService.sendContractorAlert({
     contractorPhone: contractor.notification_phone,
@@ -255,7 +289,7 @@ app.post('/api/vapi/webhook', async (request: FastifyRequest, reply: FastifyRepl
     postcode: locationLabel,
   });
 
-  // STEP 4: Store Lead Record in Supabase
+  // STEP 5: Store Lead Record in Supabase
   const leadResult = await databaseService.createLead({
     contractorId: contractor.id,
     callId: triage.callId,
@@ -268,7 +302,7 @@ app.post('/api/vapi/webhook', async (request: FastifyRequest, reply: FastifyRepl
     smsSid: smsResult.sid,
   });
 
-  // STEP 5: Store Call Logs & GDPR Retention Telemetry
+  // STEP 6: Store Call Logs & GDPR Retention Telemetry
   await databaseService.saveCallLog({
     contractorId: contractor.id,
     callId: triage.callId,
